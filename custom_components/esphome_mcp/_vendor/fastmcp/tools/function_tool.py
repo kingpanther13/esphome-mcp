@@ -43,6 +43,7 @@ from custom_components.esphome_mcp._vendor.fastmcp.utilities.async_utils import 
     is_coroutine_function,
 )
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.authorization import AuthCheck
+from custom_components.esphome_mcp._vendor.fastmcp.utilities.components import apply_enabled_visibility
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.json_schema import is_object_schema
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.logging import get_logger
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.tasks import TaskConfig
@@ -414,7 +415,7 @@ class FunctionTool(Tool):
             output_schema=final_output_schema,
             annotations=metadata.annotations,
             tags=metadata.tags or set(),
-            meta=metadata.meta,
+            meta=apply_enabled_visibility(metadata.meta, metadata.enabled),
             task_config=task_config,
             timeout=metadata.timeout,
             auth=metadata.auth,
