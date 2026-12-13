@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 BUILD_IMAGE_PATH = ROOT / "tests" / "haos_image_build" / "build_image.py"
 HAOS_RUNTIME_PATH = ROOT / "tests" / "src" / "haos_runtime.py"
@@ -332,6 +334,33 @@ def test_build_image_retries_core_update_while_first_boot_job_is_busy(
         "reconnect",
     ]
     assert events[1] == ("sleep", 10.0)
+
+
+@pytest.mark.parametrize(
+    ("version_changed", "failures", "attempts"), [(True, 1, 1), (False, 1, 2), (False, 2, 2)]
+)
+def test_first_boot_core_update_500(monkeypatch, version_changed, failures, attempts) -> None:
+    """Check the target before retrying and surface persistent errors."""
+    build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
+    version = build.HA_CORE_VERSION if version_changed else "2026.11.2"
+    monkeypatch.setattr(build, "_core_version", lambda *_: version)
+    monkeypatch.setattr(build.time, "sleep", lambda _: None)
+
+    class WebSocket:
+        calls = 0
+
+        def supervisor_api(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls <= failures:
+                raise build.WSCommandError("500 Internal Server Error", code="unknown_error")
+
+    ws = WebSocket()
+    if failures == 2:
+        with pytest.raises(build.WSCommandError, match="500"):
+            build._request_core_update(ws, "http://ha", "token")
+    else:
+        build._request_core_update(ws, "http://ha", "token")
+    assert ws.calls == attempts
 
 
 def test_install_hacs_uses_supported_addon_and_restarts_core(monkeypatch) -> None:

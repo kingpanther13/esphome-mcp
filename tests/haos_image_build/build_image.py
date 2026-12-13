@@ -614,6 +614,7 @@ def _request_core_update(ws: HAWebSocket, base_url: str, token: str) -> None:
     """Start the Core update after any first-boot Core job releases its group."""
     from websockets.exceptions import ConnectionClosed
 
+    retried_500 = False
     deadline = time.monotonic() + CORE_UPDATE_START_TIMEOUT
     while True:
         try:
@@ -628,8 +629,19 @@ def _request_core_update(ws: HAWebSocket, base_url: str, token: str) -> None:
             LOG.info("WebSocket closed during Core version change (expected)")
             return
         except WSCommandError as err:
-            if err.code != "unknown_error" or CORE_JOB_BUSY_MESSAGE not in str(err):
+            if err.code != "unknown_error":
                 raise
+            if CORE_JOB_BUSY_MESSAGE not in str(err):
+                # First boot can return a generic 500 instead of a busy response.
+                # Retry once, only if Core still reports the old version.
+                if retried_500 or "500 Internal Server Error" not in str(err):
+                    raise
+                retried_500 = True
+                LOG.warning("Core update returned HTTP 500, checking the running version")
+                time.sleep(10)
+                if _core_version(base_url, token) == HA_CORE_VERSION:
+                    return
+                continue
             try:
                 if _core_version(base_url, token) == HA_CORE_VERSION:
                     LOG.info("Existing Supervisor job installed Core %s", HA_CORE_VERSION)

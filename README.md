@@ -159,7 +159,8 @@ Use exactly one guard for `update_config`. If the installed schemas offer
 of sending the original text. For small changes, use `edit_config` with that
 hash when available.
 
-The installed add-on supplies the tools and schemas. Current native capabilities include `search_components`,
+The installed add-on supplies the tools and schemas. Native tools include
+`search_components`,
 `get_component`, `search_boards`, `list_automations`, `get_available_automations`,
 `get_automation_docs`, `upsert_automation`, and `delete_automation`, alongside
 config, secrets, validation, and firmware tools. Always discover the schema first.
