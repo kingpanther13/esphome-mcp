@@ -21,8 +21,7 @@ use, including Nabu Casa Remote UI.
 ## Requirements
 
 - Home Assistant `2026.12.2` or newer.
-- Home Assistant Marketplace on `2026.11` or newer, or HACS on `2026.10`,
-  if installing through the community integration store.
+- Home Assistant Marketplace or HACS for installation through a community store.
 - Home Assistant OS or Supervised Home Assistant for ESPHome add-on and Device
   Builder tools. These tools require Supervisor.
 - The official ESPHome Device Builder add-on installed and running for the
@@ -40,10 +39,8 @@ Builder tools need Supervisor.
 
 ## Marketplace / HACS Installation
 
-On Home Assistant `2026.11` and newer, use the built-in **Marketplace** and
-complete its first-run warning and any requested GitHub connection in the UI.
-On `2026.10`, install and use **HACS**. The repository and component format is
-the same for both stores.
+When using the built-in **Marketplace**, complete its first-run warning and
+any requested GitHub connection in the UI.
 
 1. In Marketplace or HACS, open **Custom repositories**.
 2. Add this repository URL:
@@ -133,7 +130,9 @@ container-port routing is available only when explicitly requested with `port`.
 Use `esp_native_tools` to discover the running Device Builder's native tools,
 then `esp_native_call` to use them through the same authenticated ESPHome MCP
 connection. No additional server URL or login is needed: requests pass through
-Supervisor ingress to the add-on's `/api/mcp` endpoint.
+Supervisor ingress to the add-on's `/api/mcp` endpoint. Discovery matches
+Device Builder slugs for stable, beta and dev. If several are installed, pass
+the desired `slug` explicitly.
 
 | Tool | Purpose |
 | --- | --- |
@@ -154,12 +153,17 @@ esp_native_call(name="update_config", arguments={
 })
 ```
 
-Tool availability and required arguments come from the installed add-on, rather
-than a copied catalog. Current native capabilities include `search_components`,
+Use exactly one guard for `update_config`. If the installed schemas offer
+`with_hash` and `expected_hash`, you can request `get_config` with
+`with_hash=true` and pass the returned `sha256` as `expected_hash` instead
+of sending the original text. For small changes, use `edit_config` with that
+hash when available.
+
+The installed add-on supplies the tools and schemas. Current native capabilities include `search_components`,
 `get_component`, `search_boards`, `list_automations`, `get_available_automations`,
 `get_automation_docs`, `upsert_automation`, and `delete_automation`, alongside
 config, secrets, validation, and firmware tools. Always discover the schema first.
-See the [official API contract](https://github.com/esphome/device-builder/blob/1.25.0/docs/API.md#mcp-endpoint-post-apimcp).
+See the [official API contract](https://github.com/esphome/device-builder/blob/1.30.1/docs/API.md#mcp-endpoint-post-apimcp).
 
 Native tool errors return `success: false` and retain `result.isError` and
 `result.content`; JSON-RPC errors retain `native_error`. Writes are never retried

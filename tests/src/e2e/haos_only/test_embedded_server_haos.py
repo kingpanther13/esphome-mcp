@@ -766,7 +766,12 @@ class TestEmbeddedServerOnHaos:
             "upsert_automation",
             "delete_automation",
         } <= tools.keys()
-        assert "expected" in tools["update_config"]["inputSchema"]["required"]
+        update = tools["update_config"]["inputSchema"]
+        assert "expected" in update["properties"]
+        if "expected" not in update["required"]:
+            # Newer builders accept exactly one of the text or its hash.
+            assert "expected_hash" in update["properties"]
+            assert "with_hash" in tools["get_config"]["inputSchema"]["properties"]
         for name, arguments, field in (
             ("search_components", {"query": "template", "limit": 3}, "components"),
             ("search_boards", {"query": "esp32", "limit": 3}, "boards"),
@@ -787,7 +792,20 @@ class TestEmbeddedServerOnHaos:
         args = {"configuration": configuration}
         original = _native_text(_native_call(base_url, session_id, "get_config", args))
         revised = original + "\n# native-mcp-roundtrip\n"
+        catalog = _tool_payload(_tool_call(base_url, session_id, "esp_native_tools"))
+        tools = {row["name"]: row for row in catalog["tools"]}
+        guard = {"expected": original}
+        if "expected_hash" in tools["update_config"]["inputSchema"]["properties"]:
+            hashed = _native_call(base_url, session_id, "get_config", {**args, "with_hash": True})
+            snapshot = json.loads(_native_text(hashed))
+            assert snapshot["yaml"] == original
+            guard = {"expected_hash": snapshot["sha256"]}
         try:
+            unguarded = _native_call(
+                base_url, session_id, "update_config", {**args, "content": revised}
+            )
+            assert unguarded["error_code"] == "native_tool_error", unguarded
+            assert _native_text(_native_call(base_url, session_id, "get_config", args)) == original
             written = _native_call(
                 base_url,
                 session_id,
@@ -795,7 +813,7 @@ class TestEmbeddedServerOnHaos:
                 {
                     **args,
                     "content": revised,
-                    "expected": original,
+                    **guard,
                 },
             )
             _native_text(written)

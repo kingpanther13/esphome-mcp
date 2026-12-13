@@ -87,9 +87,10 @@ class EspHomeMCPServer:
         ) -> dict[str, Any]:
             """Call a native tool using the exact schema from esp_native_tools.
 
-            This can change configs/secrets or flash devices. Read before editing and pass
-            the original content as expected when required by the native schema. The native
-            MCP result is preserved in result, including isError/content; success is false
+            This can change configs/secrets or flash devices. For update_config, first read
+            get_config and pass its text as expected. If supported, read with with_hash=true
+            and pass the returned sha256 as expected_hash instead. Never pass both guards.
+            The MCP result is preserved in result, including isError/content. Success is false
             for errors. Calls are never retried or replayed through WebSocket. After timeout
             or connection failure, read back the state before considering another write.
             """
