@@ -562,13 +562,34 @@ def install_hacs(ws: HAWebSocket, base_url: str) -> None:
     # disconnect is expected and matches ha-mcp's proven HAOS bake path.
     from websockets.exceptions import ConnectionClosed
 
+    # Probe only: simulate the observed update response, use live HAOS for every read.
+    from concurrent.futures import ThreadPoolExecutor
+    class UncertainUpdate:
+        calls = 0
+        def supervisor_api(self, endpoint, **kwargs):
+            self.calls += 1
+            assert self.calls == 1, "unexpected second update"
+            raise WSCommandError("500 Internal Server Error", code="unknown_error")
+
+    request = UncertainUpdate()
+    pool = ThreadPoolExecutor(max_workers=1)
+    probe = pool.submit(_request_core_update, request, base_url, ws._token)
+    time.sleep(7)
     LOG.info("Restarting HA Core so the installed HACS component loads")
     try:
         ws.supervisor_api("/core/restart", method="post", timeout=300.0)
     except ConnectionClosed:
         LOG.info("WebSocket closed during Core restart (expected)")
+    try:
+        probe.result(timeout=150)
+    except (OSError, ValueError, RuntimeError) as err:
+        LOG.warning("PROBE unhandled read during real restart: %s", type(err).__name__)
+    else:
+        LOG.info("PROBE read completed; update requests=%s", request.calls)
+    pool.shutdown()
     _wait_http_ok(f"{base_url}/manifest.json", timeout=300.0)
     ws.reconnect()
+    LOG.info("PROBE recovered Core version=%s", _core_version(base_url, ws._token))
 
 
 def _core_version(base_url: str, token: str) -> str:
