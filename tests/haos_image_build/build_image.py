@@ -627,12 +627,16 @@ def _request_core_update(ws: HAWebSocket, base_url: str, token: str, original_ve
             LOG.info("WebSocket closed during Core version change (expected)")
             return
         except WSCommandError as err:
-            if err.code != "unknown_error":
-                raise
-            if CORE_JOB_BUSY_MESSAGE not in str(err):
+            busy = err.code == "unknown_error" and CORE_JOB_BUSY_MESSAGE in str(err)
+            if not busy:
+                if retried_500:
+                    # The first update may have completed during reconnect.
+                    if _wait_core_version(base_url, token, timeout=60) == HA_CORE_VERSION:
+                        return
+                    raise
                 # An HTTP 500 leaves the update outcome unknown. Core may
                 # already be restarting and the old WebSocket may be closed.
-                if retried_500 or "500 Internal Server Error" not in str(err):
+                if err.code != "unknown_error" or "500 Internal Server Error" not in str(err):
                     raise
                 retried_500 = True
                 LOG.warning("Core update returned HTTP 500, checking the running version")

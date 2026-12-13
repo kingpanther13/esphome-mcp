@@ -21,13 +21,30 @@ native write through another transport.
 
 Run tests, linters and builds in GitHub Actions. Use a separate verification
 branch in the owned repo or an Actions-enabled fork. Set `repo` to the repository
-that owns `remote`. The fork's default branch must contain the workflows.
-Start from the current upstream `master` and commit the candidate before pushing.
+that owns `remote`. A manual workflow compares against the destination's
+`origin/master`. When using a fork, fast-forward its `master` to upstream
+before starting work and again before dispatching checks. If the sync fails,
+resolve the divergence without force-pushing the fork's default branch.
 
 ```sh
-repo=kingpanther13/esphome-mcp
+upstream=kingpanther13/esphome-mcp
+repo=$upstream  # Set to OWNER/esphome-mcp when testing on a fork.
 remote=origin
 branch=ci/my-change
+if [ "$repo" != "$upstream" ]; then
+  gh repo sync "$repo" --source "$upstream" --branch master || exit 1
+fi
+git fetch "$remote" master
+git switch -c "$branch" FETCH_HEAD
+```
+
+Commit the candidate on that branch. If upstream has moved, incorporate the
+new baseline before verifying. Then push and dispatch the checks.
+
+```sh
+if [ "$repo" != "$upstream" ]; then
+  gh repo sync "$repo" --source "$upstream" --branch master || exit 1
+fi
 git push "$remote" "HEAD:refs/heads/$branch"
 gh workflow run pr.yml -R "$repo" --ref "$branch"
 gh workflow run validate.yml -R "$repo" --ref "$branch"

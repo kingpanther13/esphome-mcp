@@ -381,7 +381,7 @@ def test_first_boot_core_update_500(monkeypatch, version_changed, failures, atte
     build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
     old = "2026.11.2"
     version = build.HA_CORE_VERSION if version_changed else old
-    read = Mock(side_effect=[ConnectionResetError(), version])
+    read = Mock(side_effect=[ConnectionResetError(), version, old])
     monkeypatch.setattr(build, "_core_version", read)
     monkeypatch.setattr(build.time, "sleep", lambda _: None)
     ws = Mock()
@@ -392,9 +392,27 @@ def test_first_boot_core_update_500(monkeypatch, version_changed, failures, atte
             build._request_core_update(ws, "http://ha", "token", old)
     else:
         build._request_core_update(ws, "http://ha", "token", old)
-    assert read.call_count == 2
+    assert read.call_count == (3 if failures == 2 else 2)
     assert ws.supervisor_api.call_count == attempts
     assert ws.reconnect.call_count == attempts - 1
+
+
+def test_core_update_finishes_during_reconnect(monkeypatch) -> None:
+    """A rejected retry succeeds only if Core confirms the exact target."""
+    build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
+    old = "2026.12.1"
+    read = Mock(side_effect=[old, build.HA_CORE_VERSION])
+    monkeypatch.setattr(build, "_core_version", read)
+    monkeypatch.setattr(build.time, "sleep", lambda _: None)
+    ws = Mock()
+    ws.supervisor_api.side_effect = [
+        build.WSCommandError("500 Internal Server Error", code="unknown_error"),
+        build.WSCommandError("Version is already installed", code="unknown_error"),
+    ]
+    build._request_core_update(ws, "http://ha", "token", old)
+    assert read.call_count == 2
+    assert ws.supervisor_api.call_count == 2
+    ws.reconnect.assert_called_once()
 
 
 def test_core_update_does_not_resubmit_while_unavailable(monkeypatch) -> None:
