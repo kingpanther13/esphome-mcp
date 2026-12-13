@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -672,6 +672,51 @@ def test_http_and_ws_proxy_reject_path_traversal(
     assert http_result["error_code"] == "invalid_path"
     assert ws_result["success"] is False
     assert ws_result["error_code"] == "invalid_path"
+
+
+def test_supervisor_unavailable_without_hassio() -> None:
+    hass = SimpleNamespace(config=SimpleNamespace(components=set()))
+    result = _run(addon_tools._supervisor_api_call(hass, "/addons"))
+    assert result["error_code"] == "supervisor_unavailable"
+
+
+def test_supervisor_discovery_uses_core_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mention of ESPHome in another app must not make discovery ambiguous."""
+    hass = SimpleNamespace(config=SimpleNamespace(components={"hassio"}))
+    builder = _esphome_addon()
+    other = {
+        "slug": "local_esphome_frame_feed",
+        "name": "Photo Frame Feed",
+        "description": "Serve pictures to ESPHome displays",
+        "repository": "esphome-extras",
+    }
+    send = AsyncMock(
+        side_effect=[
+            {"result": "ok", "data": {"addons": [other, builder]}},
+            {"result": "ok", "data": builder},
+            {"result": "ok", "data": other},
+        ]
+    )
+    get_client = Mock(return_value=SimpleNamespace(send_command=send))
+    handler = SimpleNamespace(
+        HassioAPIError=RuntimeError, get_supervisor_passthrough_client=get_client
+    )
+    monkeypatch.setitem(sys.modules, "homeassistant.components.hassio.handler", handler)
+    result = _run(addon_tools._resolve_esphome_addon(hass, None))
+    get_client.assert_called_with(hass)
+    assert result == {"success": True, "addon": builder}
+    explicit = _run(addon_tools._resolve_esphome_addon(hass, other["slug"]))
+    assert explicit["error_code"] == "not_esphome_addon"
+    assert [call.args[0] for call in send.await_args_list] == [
+        "/addons",
+        "/addons/5c53de3b_esphome/info",
+        "/addons/local_esphome_frame_feed/info",
+    ]
+
+
+@pytest.mark.parametrize("slug", ["5c53de3b_esphome-beta", "5c53de3b_esphome-dev"])
+def test_device_builder_channel_slugs(slug: str) -> None:
+    assert addon_tools._is_esphome_slug(slug)
 
 
 def test_resolve_esphome_addon_reports_ambiguous_discovery(

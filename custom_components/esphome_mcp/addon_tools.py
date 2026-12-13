@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
@@ -342,23 +343,19 @@ async def _supervisor_api_call(
     after its admin check. ESPHome MCP's webhook layer performs the admin check
     before FastMCP receives the request.
     """
-    try:
-        from homeassistant.components.hassio.const import DATA_COMPONENT
-        from homeassistant.components.hassio.handler import HassioAPIError
-    except ImportError:
-        return _error(
-            "Home Assistant's hassio integration is not available.",
-            code="supervisor_unavailable",
-        )
-
-    supervisor = hass.data.get(DATA_COMPONENT)
-    if supervisor is None:
+    if "hassio" not in hass.config.components:
         return _error(
             "Supervisor is not loaded. This tool requires Home Assistant OS or Supervised.",
             code="supervisor_unavailable",
         )
 
+    from homeassistant.components.hassio.handler import (
+        HassioAPIError,
+        get_supervisor_passthrough_client,
+    )
+
     try:
+        supervisor = get_supervisor_passthrough_client(hass)
         result = await supervisor.send_command(
             endpoint,
             method=method.lower(),
@@ -405,15 +402,9 @@ async def _list_addons(hass: HomeAssistant) -> dict[str, Any]:
     return {"success": True, "addons": addons}
 
 
-def _looks_like_esphome_addon(addon: dict[str, Any]) -> bool:
-    """Return True when Supervisor metadata looks like the ESPHome add-on."""
-    values = [
-        str(addon.get("slug") or ""),
-        str(addon.get("name") or ""),
-        str(addon.get("description") or ""),
-        str(addon.get("repository") or ""),
-    ]
-    return any("esphome" in value.lower() for value in values)
+def _is_esphome_slug(slug: str) -> bool:
+    """Match Device Builder channels, ignoring mentions in other apps' metadata."""
+    return re.fullmatch(r"(?:[a-z0-9]+_)?esphome(?:[-_](?:beta|dev))?", slug) is not None
 
 
 async def _resolve_esphome_addon(hass: HomeAssistant, slug: str | None) -> dict[str, Any]:
@@ -423,7 +414,7 @@ async def _resolve_esphome_addon(hass: HomeAssistant, slug: str | None) -> dict[
         if not info.get("success"):
             return info
         addon = info["addon"]
-        if not _looks_like_esphome_addon(addon):
+        if not _is_esphome_slug(addon.get("slug") or ""):
             return _error(
                 f"Add-on {slug!r} does not look like the ESPHome add-on.",
                 code="not_esphome_addon",
@@ -434,7 +425,7 @@ async def _resolve_esphome_addon(hass: HomeAssistant, slug: str | None) -> dict[
     listed = await _list_addons(hass)
     if not listed.get("success"):
         return listed
-    matches = [addon for addon in listed["addons"] if _looks_like_esphome_addon(addon)]
+    matches = [addon for addon in listed["addons"] if _is_esphome_slug(addon.get("slug") or "")]
     if not matches:
         return _error(
             "Could not auto-detect an installed ESPHome add-on. Pass slug explicitly.",
@@ -442,7 +433,7 @@ async def _resolve_esphome_addon(hass: HomeAssistant, slug: str | None) -> dict[
         )
     if len(matches) > 1:
         return _error(
-            "Multiple ESPHome-looking add-ons found. Pass slug explicitly.",
+            "Multiple ESPHome Device Builder add-ons found. Pass slug explicitly.",
             code="ambiguous_esphome_addon",
             matches=[{"slug": addon.get("slug"), "name": addon.get("name")} for addon in matches],
         )
@@ -1481,7 +1472,7 @@ async def manage_esphome_addon(
                 "action cannot be combined with path or config parameters.",
                 code="invalid_mode",
             )
-        if "esphome" not in slug.lower():
+        if not _is_esphome_slug(slug):
             return _error(
                 f"Add-on slug {slug!r} does not look like the ESPHome add-on.",
                 code="not_esphome_addon",

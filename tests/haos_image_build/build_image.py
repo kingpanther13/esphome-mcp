@@ -26,19 +26,17 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 LOG = logging.getLogger("haos_image_build")
 
 # renovate: datasource=github-releases depName=home-assistant/operating-system
 HAOS_VERSION = "18.4"
 # renovate: datasource=github-releases depName=home-assistant/core
-HA_CORE_VERSION = "2026.11.2"
+HA_CORE_VERSION = "2026.12.2"
 # renovate: datasource=github-releases depName=homeassistant-ai/ha-mcp-integration
-HA_MCP_INTEGRATION_VERSION = "2.2.2"
-HA_MCP_INTEGRATION_ARCHIVE_URL = (
-    "https://github.com/homeassistant-ai/ha-mcp-integration/archive/refs/tags/"
-    f"v{HA_MCP_INTEGRATION_VERSION}.tar.gz"
-)
+HA_MCP_INTEGRATION_VERSION = "9.5.0"
+HA_MCP_REPOSITORY = "homeassistant-ai/ha-mcp-integration"
 HAOS_QCOW2_URL = (
     f"https://github.com/home-assistant/operating-system/releases/download/"
     f"{HAOS_VERSION}/haos_ova-{HAOS_VERSION}.qcow2.xz"
@@ -584,11 +582,11 @@ def _core_version(base_url: str, token: str) -> str:
 def _wait_core_version(
     base_url: str,
     token: str,
-    expected_version: str,
+    expected_version: str | None = None,
     *,
     timeout: float,
-) -> None:
-    """Wait until the requested Home Assistant Core version is serving requests."""
+) -> str:
+    """Wait for a readable Core version, optionally requiring a specific release."""
     deadline = time.monotonic() + timeout
     last_version: str | None = None
     last_error: BaseException | None = None
@@ -598,22 +596,23 @@ def _wait_core_version(
         except (OSError, ValueError, RuntimeError) as err:
             last_error = err
         else:
-            if last_version == expected_version:
-                return
+            if expected_version is None or last_version == expected_version:
+                return last_version
         time.sleep(3.0)
     detail = f"last version={last_version!r}"
     if last_error is not None:
         detail += f", last error={last_error!r}"
     raise TimeoutError(
-        f"Home Assistant Core {expected_version} did not become ready within "
+        f"Home Assistant Core {expected_version or 'API'} did not become ready within "
         f"{timeout:.0f}s ({detail})"
     )
 
 
-def _request_core_update(ws: HAWebSocket, base_url: str, token: str) -> None:
+def _request_core_update(ws: HAWebSocket, base_url: str, token: str, original_version: str) -> None:
     """Start the Core update after any first-boot Core job releases its group."""
     from websockets.exceptions import ConnectionClosed
 
+    retried_500 = False
     deadline = time.monotonic() + CORE_UPDATE_START_TIMEOUT
     while True:
         try:
@@ -628,8 +627,27 @@ def _request_core_update(ws: HAWebSocket, base_url: str, token: str) -> None:
             LOG.info("WebSocket closed during Core version change (expected)")
             return
         except WSCommandError as err:
-            if err.code != "unknown_error" or CORE_JOB_BUSY_MESSAGE not in str(err):
-                raise
+            busy = err.code == "unknown_error" and CORE_JOB_BUSY_MESSAGE in str(err)
+            if not busy:
+                if retried_500:
+                    # The first update may have completed during reconnect.
+                    if _wait_core_version(base_url, token, timeout=60) == HA_CORE_VERSION:
+                        return
+                    raise
+                # An HTTP 500 leaves the update outcome unknown. Core may
+                # already be restarting and the old WebSocket may be closed.
+                if err.code != "unknown_error" or "500 Internal Server Error" not in str(err):
+                    raise
+                retried_500 = True
+                LOG.warning("Core update returned HTTP 500, checking the running version")
+                time.sleep(10)
+                running = _wait_core_version(base_url, token, timeout=60)
+                if running == HA_CORE_VERSION:
+                    return
+                if running != original_version:
+                    raise RuntimeError(f"Unexpected Core after HTTP 500: {running}") from err
+                ws.reconnect()
+                continue
             try:
                 if _core_version(base_url, token) == HA_CORE_VERSION:
                     LOG.info("Existing Supervisor job installed Core %s", HA_CORE_VERSION)
@@ -662,7 +680,7 @@ def ensure_core_version(ws: HAWebSocket, base_url: str, token: str) -> None:
         current_version,
         HA_CORE_VERSION,
     )
-    _request_core_update(ws, base_url, token)
+    _request_core_update(ws, base_url, token, current_version)
 
     _wait_core_version(
         base_url,
@@ -739,17 +757,44 @@ def _inject_esphome_mcp_entry(config_dir: Path) -> None:
 
 def _stage_ha_mcp_component(cc_dir: Path, workdir: Path) -> None:
     """Stage the pinned HA-MCP custom component release beside ESPHome MCP."""
-    archive = workdir / "ha-mcp-integration.tar.gz"
-    LOG.info("Downloading %s", HA_MCP_INTEGRATION_ARCHIVE_URL)
-    with urllib.request.urlopen(HA_MCP_INTEGRATION_ARCHIVE_URL, timeout=120) as response:
-        archive.write_bytes(response.read())
-    extract_dir = workdir / "ha-mcp-integration"
-    extract_dir.mkdir()
-    _run(["tar", "-xzf", str(archive), "-C", str(extract_dir)])
-    sources = list(extract_dir.glob(f"*/custom_components/{HA_MCP_DOMAIN}"))
-    if len(sources) != 1:
-        raise RuntimeError(f"HA-MCP archive layout unexpected: {sources}")
-    shutil.copytree(sources[0], cc_dir / HA_MCP_DOMAIN)
+    tag = f"v{HA_MCP_INTEGRATION_VERSION}"
+    repo = f"https://github.com/{HA_MCP_REPOSITORY}"
+    metadata = f"https://raw.githubusercontent.com/{HA_MCP_REPOSITORY}/{tag}/hacs.json"
+    with urllib.request.urlopen(metadata, timeout=30) as response:
+        hacs = json.load(response)
+
+    dest = cc_dir / HA_MCP_DOMAIN
+    if hacs.get("zip_release"):
+        # The server wheel and its dependencies exist only in the release asset.
+        filename = hacs["filename"]
+        if filename != "ha_mcp_tools.zip":
+            raise RuntimeError(f"Unexpected HA-MCP release filename: {filename!r}")
+        url = f"{repo}/releases/download/{tag}/{filename}"
+        archive = workdir / filename
+        LOG.info("Downloading %s", url)
+        with urllib.request.urlopen(url, timeout=120) as response, archive.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        with ZipFile(archive) as bundle:
+            required = {"manifest.json", "bundle/server.whl", "bundle/private-imports.zip"}
+            wheels = json.loads(bundle.read("bundle/wheels.json"))
+            required.update(f"bundle/{wheel}" for wheel in wheels)
+            if missing := required.difference(bundle.namelist()):
+                raise RuntimeError(f"Incomplete HA-MCP release ZIP: {sorted(missing)}")
+            bundle.extractall(dest)
+    else:
+        # Stable 9.5 ships the component in the source tag.
+        archive = workdir / "ha-mcp-integration.tar.gz"
+        url = f"{repo}/archive/refs/tags/{tag}.tar.gz"
+        LOG.info("Downloading %s", url)
+        with urllib.request.urlopen(url, timeout=120) as response:
+            archive.write_bytes(response.read())
+        extract_dir = workdir / "ha-mcp-integration"
+        extract_dir.mkdir()
+        _run(["tar", "-xzf", str(archive), "-C", str(extract_dir)])
+        sources = list(extract_dir.glob(f"*/custom_components/{HA_MCP_DOMAIN}"))
+        if len(sources) != 1:
+            raise RuntimeError(f"HA-MCP archive layout unexpected: {sources}")
+        shutil.copytree(sources[0], dest)
     LOG.info("Staged HA-MCP custom component %s", HA_MCP_INTEGRATION_VERSION)
 
 
@@ -759,11 +804,21 @@ def _inject_ha_mcp_server_entry(config_dir: Path) -> None:
     ce_data = _load_storage_entries(ce_path)
     entries = ce_data["data"]["entries"]
     if not any(entry.get("entry_id") == HA_MCP_SERVER_ENTRY_ID for entry in entries):
+        # HA-MCP 9 needs an existing admin credential. Reference the disposable
+        # seed's long-lived token by ID without copying its secret into the entry.
+        auth = json.loads((config_dir / ".storage" / "auth").read_text())["data"]
+        credential = next(
+            token
+            for token in auth["refresh_tokens"]
+            if token["token_type"] == "long_lived_access_token" and token["client_name"] == "mcp"
+        )
         entries.append(
             {
                 "created_at": "2026-07-08T00:00:00+00:00",
                 "data": {
                     "entry_type": "server",
+                    "server_user_id": credential["user_id"],
+                    "refresh_token_id": credential["id"],
                     "webhook_id": HA_MCP_SERVER_WEBHOOK_ID,
                     "secret_path": HA_MCP_SERVER_SECRET_PATH,
                 },
@@ -775,6 +830,7 @@ def _inject_ha_mcp_server_entry(config_dir: Path) -> None:
                 "modified_at": "2026-07-08T00:00:00+00:00",
                 "options": {
                     "server_port": HA_MCP_SERVER_PORT,
+                    "webhook_auth": "none",
                     "bind_host": "127.0.0.1",
                     "auto_update": False,
                 },

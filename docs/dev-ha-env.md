@@ -49,19 +49,19 @@ lane upgrading its booted VM in place before testing.
    read back any fixture edits, and confirm the existing HA/file/stream tools.
    The VM starts on the dispatched commit. Keep it running while iterating:
    update Core through Supervisor, apps through their update controls, and this
-   component through Marketplace (`2026.11+`) or HACS (`2026.10`), then restart
+   component through Marketplace or HACS, then restart
    Core when required. For an unreleased branch, select that branch in the
    store's download dialog and verify the installed files before testing.
    These updates do not require rebuilding the image or replacing the VM.
 
    To use the current beta, pass `-f core_version=beta`. To test a particular
-   Core version, pass `-f core_version=2026.11.0b4` when
+   Core version, pass `-f core_version=2026.12.2` when
    dispatching. The fixture upgrades Core in the booted VM and verifies the
    running version before loading either MCP integration. This works for both
    dev mode and the ordinary E2E suite and leaves the cached base image's
    version selection unchanged. Omit it to test the minimum supported Core.
 
-5. Cancel the run when done:
+5. Leave the environment running for follow-up. Only cancel it when explicitly requested:
 
    ```sh
    gh run cancel RUN_ID -R kingpanther13/esphome-mcp
