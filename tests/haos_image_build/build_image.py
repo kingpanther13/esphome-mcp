@@ -87,7 +87,7 @@ class Addon:
 
 ESPHOME_DEVICE_BUILDER_ADDON = Addon(
     repo="https://github.com/esphome/home-assistant-addon",
-    name="ESPHome Device Builder",
+    name="ESPHome Device Builder (beta)",
 )
 
 GET_HACS_ADDON = Addon(

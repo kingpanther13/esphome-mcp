@@ -97,7 +97,7 @@ jobs:
           esphome_addon_config="$(
             gh api \
               -H "Accept: application/vnd.github.raw" \
-              repos/esphome/home-assistant-addon/contents/esphome/config.yaml
+              repos/esphome/home-assistant-addon/contents/esphome-beta/config.yaml
           )"
           esphome_addon_hash="$(
             printf '%s' "$esphome_addon_config" | sha256sum | cut -d' ' -f1 | head -c16
