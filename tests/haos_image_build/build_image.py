@@ -1078,6 +1078,32 @@ def build(work_dir: Path, output: Path) -> None:
             _check_core_auth(base_url, token)
             install_esphome_device_builder(ws)
             install_hacs(ws, base_url)
+            # Probe an ambiguous first result and stale read followed by live calls.
+            from unittest.mock import patch
+            real_read = _core_version
+            real_api = ws.supervisor_api
+            seen = []
+            def submit(endpoint, **kwargs):
+                if endpoint == "/core/update":
+                    seen.append(endpoint)
+                    if len(seen) == 1:
+                        raise WSCommandError("500 Internal Server Error", code="unknown_error")
+                    LOG.info("PROBE resubmitting to Supervisor on %s", real_read(base_url, token))
+                return real_api(endpoint, **kwargs)
+            reads = []
+            def read(url, credential):
+                reads.append(1)
+                if len(reads) == 1:
+                    return "2026.12.1"
+                return real_read(url, credential)
+            with patch.object(ws, "supervisor_api", submit), patch(__name__ + "._core_version", read):
+                try:
+                    _request_core_update(ws, base_url, token, "2026.12.1")
+                except WSCommandError as err:
+                    LOG.warning("PROBE raised %s on Core %s", err, real_read(base_url, token))
+                else:
+                    LOG.info("PROBE recovered on Core %s", real_read(base_url, token))
+            assert len(seen) == 2
             stop_qemu(qemu, ws)
     except Exception:
         LOG.exception("Image build failed; leaving qcow2 in %s for inspection", qcow2)
