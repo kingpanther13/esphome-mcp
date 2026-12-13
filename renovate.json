@@ -118,7 +118,8 @@
       }
     },
     {
-      "description": "Home Assistant OS image version used by HAOS E2E",
+      "description": "HAOS E2E needs an OVA qcow2 image. 18.5 shipped only for Raspberry Pi and Yellow.",
+      "allowedVersions": "!/^18[.]5$/",
       "matchDatasources": [
         "github-releases"
       ],

@@ -32,7 +32,7 @@ LOG = logging.getLogger("haos_image_build")
 # renovate: datasource=github-releases depName=home-assistant/operating-system
 HAOS_VERSION = "18.4"
 # renovate: datasource=github-releases depName=home-assistant/core
-HA_CORE_VERSION = "2026.11.2"
+HA_CORE_VERSION = "2026.12.2"
 # renovate: datasource=github-releases depName=homeassistant-ai/ha-mcp-integration
 HA_MCP_INTEGRATION_VERSION = "2.2.2"
 HA_MCP_INTEGRATION_ARCHIVE_URL = (
@@ -759,11 +759,21 @@ def _inject_ha_mcp_server_entry(config_dir: Path) -> None:
     ce_data = _load_storage_entries(ce_path)
     entries = ce_data["data"]["entries"]
     if not any(entry.get("entry_id") == HA_MCP_SERVER_ENTRY_ID for entry in entries):
+        # HA-MCP 9 needs an existing admin credential. Reference the disposable
+        # seed's long-lived token by ID without copying its secret into the entry.
+        auth = json.loads((config_dir / ".storage" / "auth").read_text())["data"]
+        credential = next(
+            token
+            for token in auth["refresh_tokens"]
+            if token["token_type"] == "long_lived_access_token" and token["client_name"] == "mcp"
+        )
         entries.append(
             {
                 "created_at": "2026-07-08T00:00:00+00:00",
                 "data": {
                     "entry_type": "server",
+                    "server_user_id": credential["user_id"],
+                    "refresh_token_id": credential["id"],
                     "webhook_id": HA_MCP_SERVER_WEBHOOK_ID,
                     "secret_path": HA_MCP_SERVER_SECRET_PATH,
                 },
@@ -775,6 +785,7 @@ def _inject_ha_mcp_server_entry(config_dir: Path) -> None:
                 "modified_at": "2026-07-08T00:00:00+00:00",
                 "options": {
                     "server_port": HA_MCP_SERVER_PORT,
+                    "webhook_auth": "none",
                     "bind_host": "127.0.0.1",
                     "auto_update": False,
                 },
