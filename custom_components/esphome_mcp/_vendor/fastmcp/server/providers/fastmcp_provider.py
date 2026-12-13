@@ -328,6 +328,7 @@ class FastMCPProviderResourceTemplate(ResourceTemplate):
             original_uri=original_uri,
             uri=AnyUrl(uri),
             name=self.name,
+            version=self.version,
             description=self.description,
             mime_type=self.mime_type,
             tags=self.tags,
@@ -418,6 +419,9 @@ class FastMCPProvider(Provider):
     def required_extensions(self) -> Sequence[ServerExtension]:
         """Expose the mounted server's bundled and auto-registerable extensions."""
         return self.server.required_extensions()
+
+    def _served_servers(self) -> Sequence[FastMCP]:
+        return (self.server,)
 
     @contextmanager
     def _extension_runtime(
