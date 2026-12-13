@@ -705,12 +705,13 @@ def test_supervisor_discovery_uses_core_passthrough(monkeypatch: pytest.MonkeyPa
     result = _run(addon_tools._resolve_esphome_addon(hass, None))
     get_client.assert_called_with(hass)
     assert result == {"success": True, "addon": builder}
+    explicit = _run(addon_tools._resolve_esphome_addon(hass, other["slug"]))
+    assert explicit["error_code"] == "not_esphome_addon"
     assert [call.args[0] for call in send.await_args_list] == [
         "/addons",
         "/addons/5c53de3b_esphome/info",
+        "/addons/local_esphome_frame_feed/info",
     ]
-    explicit = _run(addon_tools._resolve_esphome_addon(hass, other["slug"]))
-    assert explicit["error_code"] == "not_esphome_addon"
 
 
 @pytest.mark.parametrize("slug", ["5c53de3b_esphome-beta", "5c53de3b_esphome-dev"])
