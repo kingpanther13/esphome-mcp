@@ -50,6 +50,15 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compare identical unbumped manifest against stale and current master
+        run: |
+          manifest=custom_components/esphome_mcp/manifest.json
+          git show "origin/master:$manifest" > "$manifest"
+          python3 scripts/check_version_bump.py origin/master^
+          if python3 scripts/check_version_bump.py origin/master; then exit 1; fi
+          git restore "$manifest"
 
       - name: Resolve Core test version
         id: core
