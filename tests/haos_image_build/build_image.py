@@ -26,6 +26,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 LOG = logging.getLogger("haos_image_build")
 
@@ -34,11 +35,8 @@ HAOS_VERSION = "18.4"
 # renovate: datasource=github-releases depName=home-assistant/core
 HA_CORE_VERSION = "2026.12.2"
 # renovate: datasource=github-releases depName=homeassistant-ai/ha-mcp-integration
-HA_MCP_INTEGRATION_VERSION = "9.5.0"
-HA_MCP_INTEGRATION_ARCHIVE_URL = (
-    "https://github.com/homeassistant-ai/ha-mcp-integration/archive/refs/tags/"
-    f"v{HA_MCP_INTEGRATION_VERSION}.tar.gz"
-)
+HA_MCP_INTEGRATION_VERSION = "10.0.0-dev.4016"
+HA_MCP_REPOSITORY = "homeassistant-ai/ha-mcp-integration"
 HAOS_QCOW2_URL = (
     f"https://github.com/home-assistant/operating-system/releases/download/"
     f"{HAOS_VERSION}/haos_ova-{HAOS_VERSION}.qcow2.xz"
@@ -739,17 +737,44 @@ def _inject_esphome_mcp_entry(config_dir: Path) -> None:
 
 def _stage_ha_mcp_component(cc_dir: Path, workdir: Path) -> None:
     """Stage the pinned HA-MCP custom component release beside ESPHome MCP."""
-    archive = workdir / "ha-mcp-integration.tar.gz"
-    LOG.info("Downloading %s", HA_MCP_INTEGRATION_ARCHIVE_URL)
-    with urllib.request.urlopen(HA_MCP_INTEGRATION_ARCHIVE_URL, timeout=120) as response:
-        archive.write_bytes(response.read())
-    extract_dir = workdir / "ha-mcp-integration"
-    extract_dir.mkdir()
-    _run(["tar", "-xzf", str(archive), "-C", str(extract_dir)])
-    sources = list(extract_dir.glob(f"*/custom_components/{HA_MCP_DOMAIN}"))
-    if len(sources) != 1:
-        raise RuntimeError(f"HA-MCP archive layout unexpected: {sources}")
-    shutil.copytree(sources[0], cc_dir / HA_MCP_DOMAIN)
+    tag = f"v{HA_MCP_INTEGRATION_VERSION}"
+    repo = f"https://github.com/{HA_MCP_REPOSITORY}"
+    metadata = f"https://raw.githubusercontent.com/{HA_MCP_REPOSITORY}/{tag}/hacs.json"
+    with urllib.request.urlopen(metadata, timeout=30) as response:
+        hacs = json.load(response)
+
+    dest = cc_dir / HA_MCP_DOMAIN
+    if hacs.get("zip_release"):
+        # The server wheel and its dependencies exist only in the release asset.
+        filename = hacs["filename"]
+        if filename != "ha_mcp_tools.zip":
+            raise RuntimeError(f"Unexpected HA-MCP release filename: {filename!r}")
+        url = f"{repo}/releases/download/{tag}/{filename}"
+        archive = workdir / filename
+        LOG.info("Downloading %s", url)
+        with urllib.request.urlopen(url, timeout=120) as response, archive.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        with ZipFile(archive) as bundle:
+            required = {"manifest.json", "bundle/server.whl", "bundle/private-imports.zip"}
+            wheels = json.loads(bundle.read("bundle/wheels.json"))
+            required.update(f"bundle/{wheel}" for wheel in wheels)
+            if missing := required.difference(bundle.namelist()):
+                raise RuntimeError(f"Incomplete HA-MCP release ZIP: {sorted(missing)}")
+            bundle.extractall(dest)
+    else:
+        # Stable 9.5 ships the component in the source tag.
+        archive = workdir / "ha-mcp-integration.tar.gz"
+        url = f"{repo}/archive/refs/tags/{tag}.tar.gz"
+        LOG.info("Downloading %s", url)
+        with urllib.request.urlopen(url, timeout=120) as response:
+            archive.write_bytes(response.read())
+        extract_dir = workdir / "ha-mcp-integration"
+        extract_dir.mkdir()
+        _run(["tar", "-xzf", str(archive), "-C", str(extract_dir)])
+        sources = list(extract_dir.glob(f"*/custom_components/{HA_MCP_DOMAIN}"))
+        if len(sources) != 1:
+            raise RuntimeError(f"HA-MCP archive layout unexpected: {sources}")
+        shutil.copytree(sources[0], dest)
     LOG.info("Staged HA-MCP custom component %s", HA_MCP_INTEGRATION_VERSION)
 
 
