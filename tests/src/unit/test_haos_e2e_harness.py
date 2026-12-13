@@ -6,8 +6,11 @@ import ast
 import importlib.util
 import json
 import sys
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
@@ -51,6 +54,40 @@ def test_haos_builder_and_runtime_constants_stay_in_sync() -> None:
     assert build_image.ESPHOME_MCP_PORT == haos_runtime.ESPHOME_MCP_SERVER_PORT == 9590
     assert build_image.ESPHOME_FIXTURE_DEVICE_ID == haos_runtime.ESPHOME_FIXTURE_DEVICE_ID
     assert build_image.ESPHOME_FIXTURE_ENTITY_ID == haos_runtime.ESPHOME_FIXTURE_ENTITY_ID
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_ha_mcp_release_zip(tmp_path: Path, monkeypatch, complete: bool) -> None:
+    """Use the tagged release asset and fail before boot if a wheel is absent."""
+    build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
+    monkeypatch.setattr(build, "HA_MCP_INTEGRATION_VERSION", "10.0.0")
+    archive = BytesIO()
+    wheel = "common/example.whl"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("manifest.json", "{}")
+        bundle.writestr("bundle/server.whl", b"server")
+        bundle.writestr("bundle/private-imports.zip", b"imports")
+        bundle.writestr("bundle/wheels.json", json.dumps([wheel]))
+        if complete:
+            bundle.writestr(f"bundle/{wheel}", b"dependency")
+
+    def download(url, *, timeout):
+        if url.endswith("/v10.0.0/hacs.json"):
+            return BytesIO(b'{"zip_release": true, "filename": "ha_mcp_tools.zip"}')
+        assert url.endswith("/releases/download/v10.0.0/ha_mcp_tools.zip")
+        return BytesIO(archive.getvalue())
+
+    monkeypatch.setattr(build.urllib.request, "urlopen", download)
+    components = tmp_path / "custom_components"
+    dest = components / "ha_mcp_tools"
+    if complete:
+        build._stage_ha_mcp_component(components, tmp_path)
+        assert (dest / "manifest.json").is_file()
+        assert (dest / "bundle" / wheel).read_bytes() == b"dependency"
+    else:
+        with pytest.raises(RuntimeError, match="example.whl"):
+            build._stage_ha_mcp_component(components, tmp_path)
+        assert not dest.exists()
 
 
 def test_build_image_injects_disabled_esphome_mcp_entry(tmp_path: Path) -> None:
@@ -342,25 +379,38 @@ def test_build_image_retries_core_update_while_first_boot_job_is_busy(
 def test_first_boot_core_update_500(monkeypatch, version_changed, failures, attempts) -> None:
     """Check the target before retrying and surface persistent errors."""
     build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
-    version = build.HA_CORE_VERSION if version_changed else "2026.11.2"
-    monkeypatch.setattr(build, "_core_version", lambda *_: version)
+    old = "2026.11.2"
+    version = build.HA_CORE_VERSION if version_changed else old
+    read = Mock(side_effect=[ConnectionResetError(), version])
+    monkeypatch.setattr(build, "_core_version", read)
     monkeypatch.setattr(build.time, "sleep", lambda _: None)
-
-    class WebSocket:
-        calls = 0
-
-        def supervisor_api(self, *args, **kwargs):
-            self.calls += 1
-            if self.calls <= failures:
-                raise build.WSCommandError("500 Internal Server Error", code="unknown_error")
-
-    ws = WebSocket()
+    ws = Mock()
+    error = build.WSCommandError("500 Internal Server Error", code="unknown_error")
+    ws.supervisor_api.side_effect = [error] * failures + [{}]
     if failures == 2:
         with pytest.raises(build.WSCommandError, match="500"):
-            build._request_core_update(ws, "http://ha", "token")
+            build._request_core_update(ws, "http://ha", "token", old)
     else:
-        build._request_core_update(ws, "http://ha", "token")
-    assert ws.calls == attempts
+        build._request_core_update(ws, "http://ha", "token", old)
+    assert read.call_count == 2
+    assert ws.supervisor_api.call_count == attempts
+    assert ws.reconnect.call_count == attempts - 1
+
+
+def test_core_update_does_not_resubmit_while_unavailable(monkeypatch) -> None:
+    build = _load_module("esphome_mcp_test_build_image", BUILD_IMAGE_PATH)
+    monkeypatch.setattr(build, "_core_version", Mock(side_effect=ConnectionResetError))
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 10, 10, 71]
+    monkeypatch.setattr(build, "time", clock)
+    ws = Mock()
+    ws.supervisor_api.side_effect = build.WSCommandError(
+        "500 Internal Server Error", code="unknown_error"
+    )
+    with pytest.raises(TimeoutError, match="Core API"):
+        build._request_core_update(ws, "http://ha", "token", "2026.11.2")
+    ws.supervisor_api.assert_called_once()
+    ws.reconnect.assert_not_called()
 
 
 def test_install_hacs_uses_supported_addon_and_restarts_core(monkeypatch) -> None:
