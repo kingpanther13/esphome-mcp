@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
 
       - name: Self-hosted Renovate
-        uses: renovatebot/github-action@v48.0.2
+        uses: renovatebot/github-action@v48.0.3
         with:
           renovate-version: "45.32.2"
           token: ${{ steps.renovate_app_token.outputs.token }}
