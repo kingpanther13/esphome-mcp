@@ -20,6 +20,7 @@ from starlette.responses import Response
 from starlette.routing import BaseRoute, Route
 
 from custom_components.esphome_mcp._vendor import fastmcp
+from custom_components.esphome_mcp._vendor.fastmcp.server.auth import AuthProvider
 from custom_components.esphome_mcp._vendor.fastmcp.server.http import (
     HostOriginProtection,
     StarletteWithLifespan,
@@ -31,6 +32,7 @@ from custom_components.esphome_mcp._vendor.fastmcp.server.providers.base import 
 from custom_components.esphome_mcp._vendor.fastmcp.server.providers.fastmcp_provider import FastMCPProvider
 from custom_components.esphome_mcp._vendor.fastmcp.server.providers.wrapped_provider import _WrappedProvider
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.logging import get_logger, temporary_log_level
+from custom_components.esphome_mcp._vendor.fastmcp.utilities.types import NotSet, NotSetT
 
 if TYPE_CHECKING:
     from custom_components.esphome_mcp._vendor.mcp.shared._stream_protocols import ReadStream
@@ -437,6 +439,8 @@ class TransportMixin:
         allowed_origins: list[str] | None = None,
         session_idle_timeout: float | Literal["auto"] | None = None,
         max_request_body_size: int | None = None,
+        *,
+        auth: AuthProvider | None | NotSetT = NotSet,
     ) -> StarletteWithLifespan:
         """Create a Starlette app using the specified HTTP transport.
 
@@ -469,10 +473,14 @@ class TransportMixin:
             max_request_body_size: Maximum size in bytes of a request body. Larger
                 requests receive a 413 response. When None, uses the MCP SDK's
                 default (4 MiB). Only used with streamable-http transport.
+            auth: Authentication provider for this app. If omitted, uses the
+                server's provider. Pass None to disable authentication for this
+                app only. Does not change the server's auth configuration.
 
         Returns:
             A Starlette application configured with the specified transport
         """
+        resolved_auth = self.auth if isinstance(auth, NotSetT) else auth
 
         if transport in ("streamable-http", "http"):
             return create_streamable_http_app(
@@ -482,7 +490,7 @@ class TransportMixin:
                 else fastmcp.settings.streamable_http_path,
                 event_store=event_store,
                 retry_interval=retry_interval,
-                auth=self.auth,
+                auth=resolved_auth,
                 json_response=(
                     json_response
                     if json_response is not None
@@ -522,7 +530,7 @@ class TransportMixin:
                 server=self,
                 message_path=fastmcp.settings.message_path,
                 sse_path=path if path is not None else fastmcp.settings.sse_path,
-                auth=self.auth,
+                auth=resolved_auth,
                 debug=fastmcp.settings.debug,
                 middleware=middleware,
                 host_origin_protection=(
