@@ -20,7 +20,7 @@ use, including Nabu Casa Remote UI.
 
 ## Requirements
 
-- Home Assistant `2026.12.2` or newer.
+- Home Assistant `2026.12.3` or newer.
 - Home Assistant Marketplace or HACS for installation through a community store.
 - Home Assistant OS or Supervised Home Assistant for ESPHome add-on and Device
   Builder tools. These tools require Supervisor.

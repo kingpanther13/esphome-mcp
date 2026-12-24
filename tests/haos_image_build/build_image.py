@@ -33,7 +33,7 @@ LOG = logging.getLogger("haos_image_build")
 # renovate: datasource=github-releases depName=home-assistant/operating-system
 HAOS_VERSION = "18.4"
 # renovate: datasource=github-releases depName=home-assistant/core
-HA_CORE_VERSION = "2026.12.2"
+HA_CORE_VERSION = "2026.12.3"
 # renovate: datasource=github-releases depName=homeassistant-ai/ha-mcp-integration
 HA_MCP_INTEGRATION_VERSION = "9.5.0"
 HA_MCP_REPOSITORY = "homeassistant-ai/ha-mcp-integration"
