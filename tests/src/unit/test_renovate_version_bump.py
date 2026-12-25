@@ -6,23 +6,24 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_vendored_runtime_update_runs_allowed_version_bump() -> None:
-    """A vendored FastMCP / MCP SDK bump must produce a releaseable ESPHome PR."""
+@pytest.mark.parametrize("package", ["fastmcp-slim", "home-assistant/core"])
+def test_manifest_changing_update_runs_allowed_version_bump(package: str) -> None:
+    """Both updates regenerate the manifest, so both must produce a releaseable PR."""
     renovate = json.loads((ROOT / "renovate.json").read_text())
     workflow = (ROOT / ".github" / "workflows" / "renovate.yml").read_text()
-    vendor_rule = next(
-        rule for rule in renovate["packageRules"] if rule["description"].startswith("Vendored")
-    )
+    rule = next(rule for rule in renovate["packageRules"] if package in rule["matchPackageNames"])
 
-    commands = vendor_rule["postUpgradeTasks"]["commands"]
+    commands = rule["postUpgradeTasks"]["commands"]
     assert commands == [
-        "python scripts/vendor_fastmcp.py",
+        "uv run --no-project --with packaging python scripts/vendor_fastmcp.py",
         "python scripts/bump_component_version.py origin/master",
     ]
-    assert vendor_rule["postUpgradeTasks"]["fileFilters"] == [
+    assert rule["postUpgradeTasks"]["fileFilters"] == [
         "custom_components/esphome_mcp/**",
         "pyproject.toml",
     ]

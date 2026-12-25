@@ -30,7 +30,7 @@ from zipfile import ZipFile
 
 LOG = logging.getLogger("haos_image_build")
 
-# renovate: datasource=github-releases depName=home-assistant/operating-system
+# renovate: datasource=custom.ha-os-stable depName=home-assistant/operating-system
 HAOS_VERSION = "18.4"
 # renovate: datasource=github-releases depName=home-assistant/core
 HA_CORE_VERSION = "2026.12.3"

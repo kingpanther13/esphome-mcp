@@ -32,10 +32,10 @@
         "/^tests/haos_image_build/build_image\\.py$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=github-releases depName=home-assistant/operating-system\\s+HAOS_VERSION\\s*=\\s*[\"'](?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']"
+        "# renovate: datasource=custom.ha-os-stable depName=home-assistant/operating-system\\s+HAOS_VERSION\\s*=\\s*[\"'](?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']"
       ],
       "depNameTemplate": "home-assistant/operating-system",
-      "datasourceTemplate": "github-releases"
+      "datasourceTemplate": "custom.ha-os-stable"
     },
     {
       "customType": "regex",
@@ -79,6 +79,15 @@
       "extractVersionTemplate": "^v?(?<version>.*)$"
     }
   ],
+  "customDatasources": {
+    "ha-os-stable": {
+      "defaultRegistryUrlTemplate": "https://version.home-assistant.io/stable.json",
+      "format": "json",
+      "transformTemplates": [
+        "{\"releases\": [{\"version\": hassos.ova}], \"sourceUrl\": \"https://github.com/home-assistant/operating-system\"}"
+      ]
+    }
+  },
   "packageRules": [
     {
       "description": "Vendored FastMCP / MCP SDK, re-synced and released together",
@@ -104,7 +113,7 @@
       ],
       "postUpgradeTasks": {
         "commands": [
-          "python scripts/vendor_fastmcp.py",
+          "uv run --no-project --with packaging python scripts/vendor_fastmcp.py",
           "python scripts/bump_component_version.py origin/master"
         ],
         "fileFilters": [
@@ -113,15 +122,15 @@
         ],
         "executionMode": "branch",
         "installTools": {
-          "python": {}
+          "python": {},
+          "uv": {}
         }
       }
     },
     {
-      "description": "HAOS E2E needs an OVA qcow2 image. 18.5 shipped only for Raspberry Pi and Yellow.",
-      "allowedVersions": "!/^18[.]5$/",
+      "description": "HAOS E2E needs an OVA qcow2 image. The version comes from the OVA entry of Home Assistant's stable channel, because some GitHub releases ship only for other boards.",
       "matchDatasources": [
-        "github-releases"
+        "custom.ha-os-stable"
       ],
       "matchPackageNames": [
         "home-assistant/operating-system"
@@ -133,7 +142,7 @@
       ]
     },
     {
-      "description": "Home Assistant Core version tested and required by ESPHome MCP",
+      "description": "Home Assistant Core version tested and required by ESPHome MCP. The manifest requirements leave out the packages Core owns, so they are regenerated with it; the component version moves only when they change.",
       "matchDatasources": [
         "github-releases"
       ],
@@ -144,7 +153,25 @@
         "dependencies",
         "home-assistant",
         "e2e"
-      ]
+      ],
+      "prBodyNotes": [
+        "## Release notes\n\n- Updated ESPHome MCP's requirements for the current Home Assistant Core release."
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "uv run --no-project --with packaging python scripts/vendor_fastmcp.py",
+          "python scripts/bump_component_version.py origin/master"
+        ],
+        "fileFilters": [
+          "custom_components/esphome_mcp/**",
+          "pyproject.toml"
+        ],
+        "executionMode": "branch",
+        "installTools": {
+          "python": {},
+          "uv": {}
+        }
+      }
     },
     {
       "description": "HA-MCP release baked into the HAOS E2E image as a coexistence peer (test-only)",

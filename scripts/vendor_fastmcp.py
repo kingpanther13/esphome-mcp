@@ -12,7 +12,7 @@ Renovate runs this script on a bump and ``tests/src/unit/test_vendored_fastmcp.p
 rejects drift.
 
 Usage:
-    python scripts/vendor_fastmcp.py
+    uv run --no-project --with packaging python scripts/vendor_fastmcp.py
 """
 
 from __future__ import annotations
@@ -29,11 +29,19 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from packaging.markers import Marker
+from packaging.requirements import Requirement
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _VENDOR_DIR = _REPO_ROOT / "custom_components" / "esphome_mcp" / "_vendor"
 _PIN_FILE = _VENDOR_DIR / "requirements.txt"
 _PYPI_JSON_URL = "https://pypi.org/pypi/{name}/{version}/json"
 _MANIFEST = _REPO_ROOT / "custom_components" / "esphome_mcp" / "manifest.json"
+_RUNTIME_COMPAT = _REPO_ROOT / "custom_components" / "esphome_mcp" / "runtime_compat.py"
+_HTTPX2_RE = re.compile(r'^HTTPX2_REQUIREMENT = "[^"]*"$', re.MULTILINE)
+_CORE_PIN_FILE = _REPO_ROOT / "tests" / "haos_image_build" / "build_image.py"
+_CORE_PIN_RE = re.compile(r'^HA_CORE_VERSION = "([^"]+)"$', re.MULTILINE)
+_CORE_RAW_URL = "https://raw.githubusercontent.com/home-assistant/core/{version}/{path}"
 
 VENDOR_PREFIX = "custom_components.esphome_mcp._vendor"
 MANIFEST_NAME = "MANIFEST.sha256"
@@ -77,38 +85,23 @@ _UNPATCHED_LOOKUP_RE = re.compile(
     r"""\b(?:version|distribution|metadata|find_spec)\(\s*["']"""
     r"""(fastmcp|fastmcp-slim|mcp|mcp-types|mcp_types)["']"""
 )
-# Requirements the manifest never declares: the vendored distributions
-# themselves; websockets, which no vendored module imports (Home Assistant's
-# shared copy is contested by many integrations, so declaring it would only let
-# this component pin or replace it); and Home Assistant Core's own dependencies,
-# which hassfest rejects in a custom integration manifest.
-_NOT_DECLARED = frozenset(
-    {
-        "fastmcp",
-        "fastmcp-slim",
-        "mcp",
-        "mcp-types",
-        "websockets",
-        "certifi",
-        # New HA Core supplies httpx2. runtime_compat handles older supported Core.
-        "httpx2",
-        "packaging",
-        "pyjwt",
-        "pyyaml",
-        "typing-extensions",
-    }
-)
-# Home Assistant 2026.8+ runs CPython 3.14 on Linux. Evaluate Python markers
-# against that deployment target, never the interpreter running this script.
-_TARGET_PYTHON_VERSION = (3, 14)
-_TARGET_MARKERS = {
-    "sys_platform == 'win32'": False,
-    "sys_platform != 'emscripten'": True,
+# Requirements the manifest never declares, besides Home Assistant Core's own:
+# the vendored distributions themselves, and websockets, which no vendored module
+# imports (Home Assistant's shared copy is contested by many integrations, so
+# declaring it would only let this component pin or replace it).
+_NOT_DECLARED = frozenset({"fastmcp", "fastmcp-slim", "mcp", "mcp-types", "websockets"})
+# Markers are evaluated for Home Assistant's containers, never for the
+# interpreter running this script.
+_TARGET_ENVIRONMENT = {
+    "implementation_name": "cpython",
+    "os_name": "posix",
+    "platform_python_implementation": "CPython",
+    "platform_release": "",
+    "platform_system": "Linux",
+    "platform_version": "",
+    "sys_platform": "linux",
 }
-_PYTHON_VERSION_MARKER_RE = re.compile(r"python_version\s*(>=|<=|==|!=|<|>)\s*'([0-9]+)\.([0-9]+)'")
-_REQUIREMENT_RE = re.compile(
-    r"\A(?P<name>[A-Za-z0-9._-]+)(?:\[(?P<extras>[^\]]*)\])?(?P<spec>[^;]*)(?:;(?P<marker>.*))?\Z"
-)
+_TARGET_MACHINES = ("aarch64", "x86_64")
 _TRACEBACK_SUPPRESS = 'for package in ("fastmcp", "mcp", "pydantic")'
 
 
@@ -311,62 +304,97 @@ def _merge_clauses(clauses: set[str]) -> list[str]:
     return sorted(clauses)
 
 
-def _marker_applies(marker: str, requirement: str) -> bool:
-    """Evaluate supported single comparisons; reject unfamiliar marker semantics."""
-    marker = marker.strip().replace('"', "'")
-    if marker.startswith("(") and marker.endswith(")"):
-        marker = marker[1:-1].strip()
-    if marker in _TARGET_MARKERS:
-        return _TARGET_MARKERS[marker]
-    if match := _PYTHON_VERSION_MARKER_RE.fullmatch(marker):
-        version = (int(match[2]), int(match[3]))
-        target = _TARGET_PYTHON_VERSION
-        return {
-            ">=": target >= version,
-            "<=": target <= version,
-            "==": target == version,
-            "!=": target != version,
-            "<": target < version,
-            ">": target > version,
-        }[match[1]]
-    raise SystemExit(f"unhandled marker in vendored requirement {requirement!r}")
+@dataclass(frozen=True)
+class CoreRuntime:
+    """The Python version Home Assistant Core runs on and the packages it owns."""
+
+    python: str
+    # Hassfest rejects these in a custom integration's manifest.
+    packages: frozenset[str]
 
 
-def manifest_requirements(vendor_dir: Path = _VENDOR_DIR) -> list[str]:
-    """Merge the vendored trees' runtime requirements for the HA manifest."""
+def _core_file(version: str, path: str) -> str:
+    return _download(_CORE_RAW_URL.format(version=version, path=path)).decode("utf-8")
+
+
+def pinned_core_runtime() -> CoreRuntime:
+    """Read the runtime from the Core release this repository pins."""
+    pin = _CORE_PIN_RE.search(_CORE_PIN_FILE.read_text(encoding="utf-8"))
+    if pin is None:
+        raise SystemExit(f"no HA_CORE_VERSION pin in {_CORE_PIN_FILE}")
+    lines = (line.strip() for line in _core_file(pin[1], "requirements.txt").splitlines())
+    return CoreRuntime(
+        python=_core_file(pin[1], ".python-version").strip(),
+        packages=frozenset(
+            canonical(Requirement(line).name)
+            for line in lines
+            if line and not line.startswith(("#", "-"))
+        ),
+    )
+
+
+def _marker_applies(marker: Marker, python: str) -> bool:
+    environment = _TARGET_ENVIRONMENT | {
+        "implementation_version": python,
+        "python_full_version": python,
+        "python_version": ".".join(python.split(".")[:2]),
+    }
+    return any(
+        marker.evaluate(environment | {"platform_machine": machine}) for machine in _TARGET_MACHINES
+    )
+
+
+def merged_requirements(python: str, vendor_dir: Path = _VENDOR_DIR) -> dict[str, str]:
+    """The vendored trees' runtime requirements, one per package name."""
     merged: dict[str, tuple[set[str], set[str]]] = {}
     for spec in PACKAGES:
         requires = (vendor_dir / spec.package / REQUIRES_NAME).read_text(encoding="utf-8")
         for line in filter(None, (raw.strip() for raw in requires.splitlines())):
-            match = _REQUIREMENT_RE.fullmatch(line)
-            if match is None:
-                raise SystemExit(f"cannot parse vendored requirement {line!r}")
-            marker = (match["marker"] or "").strip()
-            if marker and not _marker_applies(marker, line):
+            requirement = Requirement(line)
+            if requirement.marker and not _marker_applies(requirement.marker, python):
                 continue
-            name = canonical(match["name"])
-            if name in _NOT_DECLARED:
-                continue
-            extras, clauses = merged.setdefault(name, (set(), set()))
-            extras.update(e.strip() for e in (match["extras"] or "").split(",") if e.strip())
-            clauses.update(c.strip() for c in match["spec"].split(",") if c.strip())
-    requirements = []
+            extras, clauses = merged.setdefault(canonical(requirement.name), (set(), set()))
+            extras.update(requirement.extras)
+            clauses.update(str(clause) for clause in requirement.specifier)
+    requirements = {}
     for name in sorted(merged):
         extras, clauses = merged[name]
         extras_part = f"[{','.join(sorted(extras))}]" if extras else ""
-        requirements.append(f"{name}{extras_part}{','.join(_merge_clauses(clauses))}")
+        requirements[name] = f"{name}{extras_part}{','.join(_merge_clauses(clauses))}"
     return requirements
 
 
+def manifest_requirements(core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR) -> list[str]:
+    """The runtime requirements the HA manifest has to declare."""
+    return [
+        requirement
+        for name, requirement in merged_requirements(core.python, vendor_dir).items()
+        if name not in _NOT_DECLARED and name not in core.packages
+    ]
+
+
 def write_manifest_requirements(
-    vendor_dir: Path = _VENDOR_DIR, manifest_path: Path = _MANIFEST
+    core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR, manifest_path: Path = _MANIFEST
 ) -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["requirements"] = manifest_requirements(vendor_dir)
+    manifest["requirements"] = manifest_requirements(core, vendor_dir)
     # Hassfest wants domain and name first, then the remaining keys sorted.
     ordered = {key: manifest[key] for key in ("domain", "name")}
     ordered.update(sorted((k, v) for k, v in manifest.items() if k not in ordered))
     manifest_path.write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def write_httpx2_requirement(
+    core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR, compat_path: Path = _RUNTIME_COMPAT
+) -> None:
+    """Keep the version runtime_compat installs in step with the vendored runtime."""
+    requirement = merged_requirements(core.python, vendor_dir)["httpx2"]
+    source, count = _HTTPX2_RE.subn(
+        f'HTTPX2_REQUIREMENT = "{requirement}"', compat_path.read_text(encoding="utf-8")
+    )
+    if count != 1:
+        raise SystemExit(f"no HTTPX2_REQUIREMENT in {compat_path}")
+    compat_path.write_text(source, encoding="utf-8", newline="\n")
 
 
 def _download(url: str) -> bytes:
@@ -478,6 +506,7 @@ def _promote(staged: dict[Path, Path]) -> None:
 
 def main(vendor_dir: Path = _VENDOR_DIR) -> int:
     pins = read_pins(vendor_dir / "requirements.txt")
+    core = pinned_core_runtime()
     staged: dict[Path, Path] = {}
     counts: dict[str, int] = {}
     try:
@@ -501,7 +530,8 @@ def main(vendor_dir: Path = _VENDOR_DIR) -> int:
             shutil.rmtree(staging, ignore_errors=True)
         raise
     _promote(staged)
-    write_manifest_requirements(vendor_dir)
+    write_manifest_requirements(core, vendor_dir)
+    write_httpx2_requirement(core, vendor_dir)
     for spec in PACKAGES:
         print(
             f"vendored {spec.distribution}=={pins[spec.distribution]}: {counts[spec.package]} files"

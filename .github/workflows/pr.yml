@@ -74,6 +74,7 @@ jobs:
       - name: Vendored runtime matches its pins
         run: |
           set -euo pipefail
+          python -m pip install packaging
           python scripts/vendor_fastmcp.py
           git status --porcelain -- custom_components/esphome_mcp
           test -z "$(git status --porcelain -- custom_components/esphome_mcp)"
