@@ -1,0 +1,33 @@
+name: Retry failed runs
+
+# Update PRs merge themselves, so nobody is there to re-run a check that a
+# failed download turned red. A real failure stays red after the third attempt.
+on:
+  workflow_run:
+    workflows:
+      - Component E2E
+      - PR Validation
+      - Release
+      - Release Notes
+      - Renovate
+      - Validate
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    name: Retry failed jobs
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3 &&
+      (endsWith(github.event.workflow_run.actor.login, '[bot]') ||
+      github.event.workflow_run.event == 'schedule')
+    steps:
+      - name: Re-run the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
