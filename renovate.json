@@ -32,10 +32,10 @@
         "/^tests/haos_image_build/build_image\\.py$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=github-releases depName=home-assistant/operating-system\\s+HAOS_VERSION\\s*=\\s*[\"'](?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']"
+        "# renovate: datasource=custom.ha-os-stable depName=home-assistant/operating-system\\s+HAOS_VERSION\\s*=\\s*[\"'](?<currentValue>\\d+\\.\\d+(?:\\.\\d+)?)[\"']"
       ],
       "depNameTemplate": "home-assistant/operating-system",
-      "datasourceTemplate": "github-releases"
+      "datasourceTemplate": "custom.ha-os-stable"
     },
     {
       "customType": "regex",
@@ -79,6 +79,15 @@
       "extractVersionTemplate": "^v?(?<version>.*)$"
     }
   ],
+  "customDatasources": {
+    "ha-os-stable": {
+      "defaultRegistryUrlTemplate": "https://version.home-assistant.io/stable.json",
+      "format": "json",
+      "transformTemplates": [
+        "{\"releases\": [{\"version\": hassos.ova}], \"sourceUrl\": \"https://github.com/home-assistant/operating-system\"}"
+      ]
+    }
+  },
   "packageRules": [
     {
       "description": "Vendored FastMCP / MCP SDK, re-synced and released together",
@@ -119,10 +128,9 @@
       }
     },
     {
-      "description": "HAOS E2E needs an OVA qcow2 image. 18.5 shipped only for Raspberry Pi and Yellow.",
-      "allowedVersions": "!/^18[.]5$/",
+      "description": "HAOS E2E needs an OVA qcow2 image. The version comes from the OVA entry of Home Assistant's stable channel, because some GitHub releases ship only for other boards.",
       "matchDatasources": [
-        "github-releases"
+        "custom.ha-os-stable"
       ],
       "matchPackageNames": [
         "home-assistant/operating-system"
