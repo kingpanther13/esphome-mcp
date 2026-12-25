@@ -115,11 +115,15 @@ def test_server_defaults_are_scaffolded() -> None:
 
 
 def test_manifest_requirements_cover_the_vendored_runtime() -> None:
-    """The manifest declares exactly the vendored trees' Linux runtime requirements."""
+    """The manifest declares only the vendored trees' Linux runtime requirements.
+
+    CI's Runtime Dependency Sandbox regenerates it to check for an exact match.
+    """
     manifest = json.loads((COMPONENT / "manifest.json").read_text())
     requirements = manifest["requirements"]
 
-    assert requirements == vendor_fastmcp.manifest_requirements(COMPONENT / "_vendor")
+    without_core = vendor_fastmcp.CoreRuntime(python="3.14.10", packages=frozenset())
+    assert set(requirements) <= set(vendor_fastmcp.manifest_requirements(without_core))
     names = {Requirement(requirement).name.lower() for requirement in requirements}
     assert {"starlette", "uvicorn", "sse-starlette", "pydantic"} <= names
     # Core owns httpx2; test_runtime_compat covers installation on older Core.

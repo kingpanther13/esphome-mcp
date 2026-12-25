@@ -104,39 +104,42 @@ def test_manifest_requirement_merge_keeps_the_highest_floor() -> None:
     assert vendor_fastmcp._merge_clauses({"<0.5.0", ">=0.4.4"}) == ["<0.5.0", ">=0.4.4"]
 
 
-def test_manifest_omits_core_dependencies_from_vendored_metadata(tmp_path: Path) -> None:
-    """Upstream requirements must not redeclare packages supplied by HA Core."""
-    requirements = (
-        "certifi>=2026.10.19\nhttpx2>=2.10.0\npackaging>=24.0\n"
-        "pyjwt>=2.10\npyyaml>=6.0\ntyping-extensions>=4.0\nanyio>=4.10\n"
+def _requirements_for(tmp_path: Path, metadata: str, core: vendor_fastmcp.CoreRuntime) -> list[str]:
+    for spec in vendor_fastmcp.PACKAGES:
+        tree = tmp_path / spec.package
+        tree.mkdir()
+        (tree / vendor_fastmcp.REQUIRES_NAME).write_text(metadata, encoding="utf-8")
+    return vendor_fastmcp.manifest_requirements(core, tmp_path)
+
+
+def test_manifest_omits_the_packages_the_pinned_core_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hassfest rejects them, and each Core release can own different ones."""
+    pin = vendor_fastmcp._CORE_PIN_RE.search(
+        vendor_fastmcp._CORE_PIN_FILE.read_text(encoding="utf-8")
     )
-    for spec in vendor_fastmcp.PACKAGES:
-        tree = tmp_path / spec.package
-        tree.mkdir()
-        (tree / vendor_fastmcp.REQUIRES_NAME).write_text(requirements, encoding="utf-8")
-    assert vendor_fastmcp.manifest_requirements(tmp_path) == ["anyio>=4.10"]
-
-
-@pytest.mark.parametrize(
-    "marker",
-    [
-        "platform_machine == 'arm64'",
-        "python_version >= '3.14' or sys_platform == 'win32'",
-        "(python_version >= '3.14'",
-        "python_version >= '3.14')",
-        "python_version ~= '3.14'",
-        "python_version == '3.14.*'",
-    ],
-)
-def test_manifest_requirements_reject_unknown_markers(tmp_path: Path, marker: str) -> None:
-    for spec in vendor_fastmcp.PACKAGES:
-        tree = tmp_path / spec.package
-        tree.mkdir()
-        (tree / vendor_fastmcp.REQUIRES_NAME).write_text(
-            f"anyio>=4.9; {marker}\n", encoding="utf-8"
-        )
-    with pytest.raises(SystemExit, match="unhandled marker"):
-        vendor_fastmcp.manifest_requirements(tmp_path)
+    files = {
+        "requirements.txt": (
+            b"# Home Assistant Core\n-c homeassistant/package_constraints.txt\n\n"
+            b"PyJWT==2.15.1\ntruststore==0.10.4\n"
+        ),
+        ".python-version": b"3.14.10\n",
+    }
+    monkeypatch.setattr(
+        vendor_fastmcp,
+        "_download",
+        {
+            vendor_fastmcp._CORE_RAW_URL.format(version=pin[1], path=path): payload
+            for path, payload in files.items()
+        }.__getitem__,
+    )
+    core = vendor_fastmcp.pinned_core_runtime()
+    assert core == vendor_fastmcp.CoreRuntime("3.14.10", frozenset({"pyjwt", "truststore"}))
+    metadata = (
+        "pyjwt[crypto]>=2.10\ntruststore>=0.10.5; (sys_platform != 'emscripten')\nanyio>=4.10\n"
+    )
+    assert _requirements_for(tmp_path, metadata, core) == ["anyio>=4.10"]
 
 
 @pytest.mark.parametrize(
@@ -154,30 +157,16 @@ def test_manifest_requirements_reject_unknown_markers(tmp_path: Path, marker: st
         ("python_version < '3.14'", False),
         ("sys_platform == 'win32'", False),
         ("sys_platform != 'emscripten'", True),
+        ("sys_platform == 'win32' and python_version < '3.15'", False),
+        ("sys_platform == 'win32' or python_version >= '3.14'", True),
+        ("python_version == '3.14.*'", True),
+        ("python_full_version >= '3.14.11'", False),
+        ("platform_machine == 'aarch64'", True),
+        ("platform_machine == 'arm64'", False),
     ],
 )
-def test_manifest_python_markers_use_the_ha_target(
-    tmp_path: Path, marker: str, included: bool
-) -> None:
-    """The runner's Python version must not determine HA's dependencies."""
-    for spec in vendor_fastmcp.PACKAGES:
-        tree = tmp_path / spec.package
-        tree.mkdir()
-        (tree / vendor_fastmcp.REQUIRES_NAME).write_text(
-            f"beartype>=0.23.0rc2; {marker}\n", encoding="utf-8"
-        )
-    requirements = vendor_fastmcp.manifest_requirements(tmp_path)
+def test_manifest_markers_use_the_ha_target(tmp_path: Path, marker: str, included: bool) -> None:
+    """The runner's interpreter and platform must not determine HA's dependencies."""
+    core = vendor_fastmcp.CoreRuntime(python="3.14.10", packages=frozenset())
+    requirements = _requirements_for(tmp_path, f"beartype>=0.23.0rc2; {marker}\n", core)
     assert requirements == (["beartype>=0.23.0rc2"] if included else [])
-
-
-def test_future_ha_python_target_includes_its_conditional_dependency(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(vendor_fastmcp, "_TARGET_PYTHON_VERSION", (3, 15))
-    for spec in vendor_fastmcp.PACKAGES:
-        tree = tmp_path / spec.package
-        tree.mkdir()
-        (tree / vendor_fastmcp.REQUIRES_NAME).write_text(
-            "beartype>=0.23.0rc2; (python_version >= '3.15')\n", encoding="utf-8"
-        )
-    assert vendor_fastmcp.manifest_requirements(tmp_path) == ["beartype>=0.23.0rc2"]

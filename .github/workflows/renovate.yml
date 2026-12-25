@@ -74,7 +74,7 @@ jobs:
           RENOVATE_FORCE: >-
             ${{ github.event_name != 'push' && '{"schedule":null}' || '{}' }}
           RENOVATE_ALLOWED_COMMANDS: >-
-            ["^python scripts/vendor_fastmcp\\.py$", "^python scripts/bump_component_version\\.py origin/master$"]
+            ["^uv run --no-project --with packaging python scripts/vendor_fastmcp\\.py$", "^python scripts/bump_component_version\\.py origin/master$"]
           RENOVATE_REPOSITORIES: ${{ github.repository }}
 
   # Renovate only tends its own branches, and Dependabot rebases its PRs only

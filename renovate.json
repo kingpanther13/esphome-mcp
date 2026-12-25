@@ -104,7 +104,7 @@
       ],
       "postUpgradeTasks": {
         "commands": [
-          "python scripts/vendor_fastmcp.py",
+          "uv run --no-project --with packaging python scripts/vendor_fastmcp.py",
           "python scripts/bump_component_version.py origin/master"
         ],
         "fileFilters": [
@@ -113,7 +113,8 @@
         ],
         "executionMode": "branch",
         "installTools": {
-          "python": {}
+          "python": {},
+          "uv": {}
         }
       }
     },
@@ -133,7 +134,7 @@
       ]
     },
     {
-      "description": "Home Assistant Core version tested and required by ESPHome MCP",
+      "description": "Home Assistant Core version tested and required by ESPHome MCP. The manifest requirements leave out the packages Core owns, so they are regenerated with it; the component version moves only when they change.",
       "matchDatasources": [
         "github-releases"
       ],
@@ -144,7 +145,25 @@
         "dependencies",
         "home-assistant",
         "e2e"
-      ]
+      ],
+      "prBodyNotes": [
+        "## Release notes\n\n- Updated ESPHome MCP's requirements for the current Home Assistant Core release."
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "uv run --no-project --with packaging python scripts/vendor_fastmcp.py",
+          "python scripts/bump_component_version.py origin/master"
+        ],
+        "fileFilters": [
+          "custom_components/esphome_mcp/**",
+          "pyproject.toml"
+        ],
+        "executionMode": "branch",
+        "installTools": {
+          "python": {},
+          "uv": {}
+        }
+      }
     },
     {
       "description": "HA-MCP release baked into the HAOS E2E image as a coexistence peer (test-only)",

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_NOTES_SCRIPT = ROOT / "scripts" / "release_notes.py"
 
@@ -20,16 +22,23 @@ def _load_release_notes() -> ModuleType:
     return module
 
 
-def test_vendored_runtime_update_supplies_publishable_release_notes() -> None:
+@pytest.mark.parametrize(
+    ("package", "notes"),
+    [
+        ("fastmcp-slim", "- Updated ESPHome MCP's bundled FastMCP / MCP SDK runtime."),
+        (
+            "home-assistant/core",
+            "- Updated ESPHome MCP's requirements for the current Home Assistant Core release.",
+        ),
+    ],
+)
+def test_manifest_changing_update_supplies_publishable_release_notes(
+    package: str, notes: str
+) -> None:
     """The automatic version bump must not create an unpublishable release PR."""
     renovate = json.loads((ROOT / "renovate.json").read_text())
-    vendor_rule = next(
-        rule for rule in renovate["packageRules"] if rule["description"].startswith("Vendored")
-    )
-    release_notes = _load_release_notes()
+    rule = next(rule for rule in renovate["packageRules"] if package in rule["matchPackageNames"])
 
-    body = "\n\n".join(vendor_rule["prBodyNotes"])
+    body = "\n\n".join(rule["prBodyNotes"])
 
-    assert release_notes.extract_release_notes(body) == (
-        "- Updated ESPHome MCP's bundled FastMCP / MCP SDK runtime."
-    )
+    assert _load_release_notes().extract_release_notes(body) == notes
