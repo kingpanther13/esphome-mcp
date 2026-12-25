@@ -64,7 +64,7 @@ jobs:
       - name: Self-hosted Renovate
         uses: renovatebot/github-action@v48.0.4
         with:
-          renovate-version: "45.40.0"
+          renovate-version: "45.53.0"
           token: ${{ steps.renovate_app_token.outputs.token }}
         env:
           LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
