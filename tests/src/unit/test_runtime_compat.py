@@ -40,6 +40,7 @@ def test_httpx2_is_installed_only_when_the_runtime_needs_it(
         return installed
 
     monkeypatch.setattr(module, "version", version)
+    monkeypatch.setattr(module, "HTTPX2_REQUIREMENT", "httpx2>=2.10.0")
     requirements = ModuleType("homeassistant.requirements")
     installer = AsyncMock()
     requirements.async_process_requirements = installer
@@ -63,18 +64,18 @@ def test_manifest_leaves_core_httpx2_ownership_to_ha() -> None:
     assert not any(requirement.startswith("httpx2") for requirement in requirements)
 
 
-def test_runtime_compat_matches_vendored_httpx2_minimum() -> None:
+def test_vendoring_raises_the_httpx2_minimum(tmp_path: Path) -> None:
     """A vendored runtime upgrade cannot silently outgrow the old-Core installer."""
     from .test_vendored_fastmcp import vendor_fastmcp
 
-    clauses = set()
-    for requirements in (ROOT / "custom_components/esphome_mcp/_vendor").glob("*/REQUIRES.txt"):
-        for requirement in requirements.read_text().splitlines():
-            if requirement.startswith("httpx2"):
-                clauses.update(requirement.removeprefix("httpx2").split(","))
-    assert _module().HTTPX2_REQUIREMENT == "httpx2" + ",".join(
-        vendor_fastmcp._merge_clauses(clauses)
-    )
+    for spec, floor in zip(vendor_fastmcp.PACKAGES, ("2.5.0", "2.99.0", "2.10.0"), strict=True):
+        (tmp_path / spec.package).mkdir()
+        (tmp_path / spec.package / vendor_fastmcp.REQUIRES_NAME).write_text(f"httpx2>={floor}\n")
+    compat = tmp_path / "runtime_compat.py"
+    compat.write_text(COMPAT.read_text())
+    core = vendor_fastmcp.CoreRuntime(python="3.14.10", packages=frozenset({"httpx2"}))
+    vendor_fastmcp.write_httpx2_requirement(core, tmp_path, compat)
+    assert 'HTTPX2_REQUIREMENT = "httpx2>=2.99.0"\n' in compat.read_text()
 
 
 def test_component_setup_checks_compatibility_before_starting_server(

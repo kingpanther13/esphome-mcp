@@ -122,9 +122,13 @@ def test_manifest_requirements_cover_the_vendored_runtime() -> None:
     manifest = json.loads((COMPONENT / "manifest.json").read_text())
     requirements = manifest["requirements"]
 
-    without_core = vendor_fastmcp.CoreRuntime(python="3.14.10", packages=frozenset())
-    assert set(requirements) <= set(vendor_fastmcp.manifest_requirements(without_core))
     names = {Requirement(requirement).name.lower() for requirement in requirements}
+    vendored = {
+        vendor_fastmcp.canonical(Requirement(line).name)
+        for requires in (COMPONENT / "_vendor").glob(f"*/{vendor_fastmcp.REQUIRES_NAME}")
+        for line in requires.read_text().splitlines()
+    }
+    assert names <= vendored
     assert {"starlette", "uvicorn", "sse-starlette", "pydantic"} <= names
     # Core owns httpx2; test_runtime_compat covers installation on older Core.
     assert "httpx2" not in names
@@ -439,10 +443,7 @@ def test_dependency_update_scaffolding_targets_this_repo() -> None:
         rule for rule in renovate["packageRules"] if rule["description"].startswith("Vendored")
     )
     assert vendor_rule["matchPackageNames"] == ["fastmcp-slim", "mcp", "mcp-types"]
-    assert vendor_rule["postUpgradeTasks"]["commands"] == [
-        "python scripts/vendor_fastmcp.py",
-        "python scripts/bump_component_version.py origin/master",
-    ]
+    # test_renovate_version_bump checks the commands themselves.
     assert vendor_rule["postUpgradeTasks"]["executionMode"] == "branch"
 
     renovate_manager = managers["renovate"]

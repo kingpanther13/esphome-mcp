@@ -37,6 +37,8 @@ _VENDOR_DIR = _REPO_ROOT / "custom_components" / "esphome_mcp" / "_vendor"
 _PIN_FILE = _VENDOR_DIR / "requirements.txt"
 _PYPI_JSON_URL = "https://pypi.org/pypi/{name}/{version}/json"
 _MANIFEST = _REPO_ROOT / "custom_components" / "esphome_mcp" / "manifest.json"
+_RUNTIME_COMPAT = _REPO_ROOT / "custom_components" / "esphome_mcp" / "runtime_compat.py"
+_HTTPX2_RE = re.compile(r'^HTTPX2_REQUIREMENT = "[^"]*"$', re.MULTILINE)
 _CORE_PIN_FILE = _REPO_ROOT / "tests" / "haos_image_build" / "build_image.py"
 _CORE_PIN_RE = re.compile(r'^HA_CORE_VERSION = "([^"]+)"$', re.MULTILINE)
 _CORE_RAW_URL = "https://raw.githubusercontent.com/home-assistant/core/{version}/{path}"
@@ -342,27 +344,33 @@ def _marker_applies(marker: Marker, python: str) -> bool:
     )
 
 
-def manifest_requirements(core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR) -> list[str]:
-    """Merge the vendored trees' runtime requirements for the HA manifest."""
+def merged_requirements(python: str, vendor_dir: Path = _VENDOR_DIR) -> dict[str, str]:
+    """The vendored trees' runtime requirements, one per package name."""
     merged: dict[str, tuple[set[str], set[str]]] = {}
     for spec in PACKAGES:
         requires = (vendor_dir / spec.package / REQUIRES_NAME).read_text(encoding="utf-8")
         for line in filter(None, (raw.strip() for raw in requires.splitlines())):
             requirement = Requirement(line)
-            if requirement.marker and not _marker_applies(requirement.marker, core.python):
+            if requirement.marker and not _marker_applies(requirement.marker, python):
                 continue
-            name = canonical(requirement.name)
-            if name in _NOT_DECLARED or name in core.packages:
-                continue
-            extras, clauses = merged.setdefault(name, (set(), set()))
+            extras, clauses = merged.setdefault(canonical(requirement.name), (set(), set()))
             extras.update(requirement.extras)
             clauses.update(str(clause) for clause in requirement.specifier)
-    requirements = []
+    requirements = {}
     for name in sorted(merged):
         extras, clauses = merged[name]
         extras_part = f"[{','.join(sorted(extras))}]" if extras else ""
-        requirements.append(f"{name}{extras_part}{','.join(_merge_clauses(clauses))}")
+        requirements[name] = f"{name}{extras_part}{','.join(_merge_clauses(clauses))}"
     return requirements
+
+
+def manifest_requirements(core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR) -> list[str]:
+    """The runtime requirements the HA manifest has to declare."""
+    return [
+        requirement
+        for name, requirement in merged_requirements(core.python, vendor_dir).items()
+        if name not in _NOT_DECLARED and name not in core.packages
+    ]
 
 
 def write_manifest_requirements(
@@ -374,6 +382,19 @@ def write_manifest_requirements(
     ordered = {key: manifest[key] for key in ("domain", "name")}
     ordered.update(sorted((k, v) for k, v in manifest.items() if k not in ordered))
     manifest_path.write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def write_httpx2_requirement(
+    core: CoreRuntime, vendor_dir: Path = _VENDOR_DIR, compat_path: Path = _RUNTIME_COMPAT
+) -> None:
+    """Keep the version runtime_compat installs in step with the vendored runtime."""
+    requirement = merged_requirements(core.python, vendor_dir)["httpx2"]
+    source, count = _HTTPX2_RE.subn(
+        f'HTTPX2_REQUIREMENT = "{requirement}"', compat_path.read_text(encoding="utf-8")
+    )
+    if count != 1:
+        raise SystemExit(f"no HTTPX2_REQUIREMENT in {compat_path}")
+    compat_path.write_text(source, encoding="utf-8", newline="\n")
 
 
 def _download(url: str) -> bytes:
@@ -510,6 +531,7 @@ def main(vendor_dir: Path = _VENDOR_DIR) -> int:
         raise
     _promote(staged)
     write_manifest_requirements(core, vendor_dir)
+    write_httpx2_requirement(core, vendor_dir)
     for spec in PACKAGES:
         print(
             f"vendored {spec.distribution}=={pins[spec.distribution]}: {counts[spec.package]} files"
