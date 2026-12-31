@@ -16,10 +16,14 @@ from custom_components.esphome_mcp._vendor.mcp.client.session import (
     SamplingFnT,
 )
 from custom_components.esphome_mcp._vendor.mcp.shared._httpx_utils import McpHttpClientFactory
+from custom_components.esphome_mcp._vendor.mcp.shared.exceptions import MCPError
 from typing_extensions import TypedDict, Unpack
 
 from custom_components.esphome_mcp._vendor.fastmcp.client._version_pin import pinned_call
+from custom_components.esphome_mcp._vendor.fastmcp.utilities.logging import get_logger
 from custom_components.esphome_mcp._vendor.fastmcp.utilities.versions import parse_version_key
+
+logger = get_logger(__name__.removeprefix("custom_components.esphome_mcp._vendor."))
 
 # TypeVar for preserving specific ClientTransport subclass types
 ClientTransportT = TypeVar("ClientTransportT", bound="ClientTransport")
@@ -81,6 +85,8 @@ class VersionAwareClientSession(ClientSession):
     ``_meta.fastmcp.version``. A pinned call to that version validates as
     usual; a pinned call to any other version skips the check, since its schema
     is not obtainable over the wire. Every unpinned call validates as before.
+
+    A result is also returned unchecked when the server fails to list its tools.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -106,15 +112,27 @@ class VersionAwareClientSession(ClientSession):
     async def validate_tool_result(
         self, name: str, result: mcp_types.CallToolResult
     ) -> None:
-        pin = pinned_call.get()
-        if pin is not None and pin.session is self:
-            if name not in self._tool_output_schemas:
-                await self.list_tools()
-            if parse_version_key(
-                self._tool_listed_versions.get(name)
-            ) != parse_version_key(pin.version):
-                return
-        await super().validate_tool_result(name, result)
+        # Checking may list the server's tools to find the schema. The tool has
+        # already run by then, so a failed listing must not cost the caller its
+        # result. A result that doesn't match its schema still raises, as a
+        # RuntimeError.
+        try:
+            pin = pinned_call.get()
+            if pin is not None and pin.session is self:
+                if name not in self._tool_output_schemas:
+                    await self.list_tools()
+                if parse_version_key(
+                    self._tool_listed_versions.get(name)
+                ) != parse_version_key(pin.version):
+                    return
+            await super().validate_tool_result(name, result)
+        except MCPError as error:
+            logger.warning(
+                "Returning the result of tool %r unchecked, because listing the "
+                "server's tools failed: %s",
+                name,
+                error,
+            )
 
 
 @dataclass(frozen=True)
